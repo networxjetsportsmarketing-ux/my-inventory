@@ -1,0 +1,278 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Inventory System - Line Trend</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <style>
+    * { box-sizing: border-box; font-family: Arial, sans-serif; }
+    body { margin: 0; background: #0f1114; color: white; padding: 20px; }
+    h1 { margin-bottom: 10px; }
+    .container { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+    .card { background: #131518; padding: 20px; border-radius: 12px; box-shadow: 0 0 15px rgba(0,0,0,0.5); }
+    input, button, select { width: 100%; padding: 10px; margin-top: 8px; border-radius: 6px; border: none; }
+    button { background: #4cafef; color: white; cursor: pointer; }
+    button:hover { background: #3b9edc; }
+    table { width: 100%; border-collapse: collapse; margin-top: 10px; margin-bottom: 20px; }
+    th, td { padding: 8px; border-bottom: 1px solid #2a2d31; text-align: left; }
+    .full { grid-column: span 2; }
+    .warning { color: #f39c12; font-weight: bold; }
+    .danger-btn { background: #e74c3c; padding: 5px 10px; width: auto; }
+    .btn-group { display: flex; gap: 10px; margin-top: 10px; }
+    .btn-group button { flex: 1; }
+    .price-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    
+    /* Low Stock Dashboard */
+    #lowStockAlert { border: 1px solid #e74c3c; margin-bottom: 20px; }
+    .low-stock-badge { background: #2a1212; padding: 8px 15px; border-radius: 20px; border: 1px solid #e74c3c; font-size: 0.9em; }
+
+    /* Grouping & Graph Styles */
+    .group-header { 
+      background: #1e2227; padding: 10px; margin-top: 20px; border-radius: 6px; 
+      color: #4cafef; font-weight: bold; text-transform: uppercase; letter-spacing: 1px;
+    }
+    .date-section { border-left: 4px solid #4cafef; padding-left: 15px; margin-top: 30px; }
+    .chart-box { height: 250px; width: 100%; margin-top: 10px; }
+  </style>
+</head>
+<body>
+
+  <h1>Inventory System</h1>
+
+  <div id="lowStockAlert" class="card full" style="display: none;">
+    <h3 style="color: #e74c3c; margin-top: 0;">⚠️ Low Stock Alert</h3>
+    <div id="lowStockList" style="display: flex; gap: 10px; flex-wrap: wrap;"></div>
+  </div>
+
+  <div class="card full">
+    <h3>Sales Trend (Last 7 Days)</h3>
+    <div class="chart-box">
+      <canvas id="salesChart"></canvas>
+    </div>
+  </div>
+
+  <div class="container">
+    <div class="card">
+      <h3>Add Product</h3>
+      <input id="productCategory" placeholder="Category (e.g., MILK)">
+      <input id="productName" placeholder="Product name">
+      <input id="productStock" type="number" placeholder="Initial stock">
+      <div class="price-grid">
+        <input id="pricePack" type="number" placeholder="Price per Pack">
+        <input id="priceCase" type="number" placeholder="Price per Case">
+      </div>
+      <button onclick="addProduct()">Add Product</button>
+    </div>
+
+    <div class="card">
+      <h3>Restock Product</h3>
+      <select id="restockSelect"></select>
+      <input id="restockAmount" type="number" placeholder="Stock to add">
+      <button onclick="restockProduct()">Restock</button>
+    </div>
+
+    <div class="card">
+      <h3>Record Sale</h3>
+      <select id="saleSelect"></select>
+      <select id="saleUnit">
+        <option value="Pack">Pack</option>
+        <option value="Case">Case</option>
+      </select>
+      <input id="buyerName" placeholder="Buyer name">
+      <input id="saleQuantity" type="number" placeholder="Quantity">
+      <button onclick="recordSale()">Record Sale</button>
+    </div>
+
+    <div class="card">
+      <h3>Inventory List</h3>
+      <div id="inventoryContainer"></div>
+    </div>
+
+    <div class="card full">
+      <div style="display: flex; justify-content: space-between; align-items: center;">
+        <h3>Sales History</h3>
+        <div class="btn-group" style="margin-top:0; width: 350px;">
+          <button onclick="printReceipt()">Print Today's Receipt</button>
+          <button onclick="exportCSV()">Export All CSV</button>
+        </div>
+      </div>
+      <div id="salesContainer"></div>
+    </div>
+  </div>
+
+  <script>
+    let products = JSON.parse(localStorage.getItem('products')) || [];
+    let sales = JSON.parse(localStorage.getItem('sales')) || [];
+    let salesChart;
+
+    function saveData() {
+      localStorage.setItem('products', JSON.stringify(products));
+      localStorage.setItem('sales', JSON.stringify(sales));
+    }
+
+    function addProduct() {
+      const cat = document.getElementById('productCategory').value.trim().toUpperCase() || "MISC";
+      const name = document.getElementById('productName').value.trim();
+      const stock = parseInt(document.getElementById('productStock').value);
+      const pPack = parseFloat(document.getElementById('pricePack').value);
+      const pCase = parseFloat(document.getElementById('priceCase').value);
+
+      if (!name || isNaN(stock) || isNaN(pPack) || isNaN(pCase)) return alert('Missing info');
+
+      products.push({ category: cat, name, stock, pricePack: pPack, priceCase: pCase });
+      saveData(); render();
+      // Clear inputs
+      document.getElementById('productName').value = '';
+      document.getElementById('productStock').value = '';
+      document.getElementById('pricePack').value = '';
+      document.getElementById('priceCase').value = '';
+    }
+
+    function updateSalesGraph() {
+      const ctx = document.getElementById('salesChart').getContext('2d');
+      const grouped = sales.reduce((acc, s) => {
+        acc[s.date] = (acc[s.date] || 0) + s.total;
+        return acc;
+      }, {});
+
+      const labels = Object.keys(grouped).slice(-7);
+      const data = labels.map(l => grouped[l]);
+
+      if (salesChart) salesChart.destroy();
+
+      salesChart = new Chart(ctx, {
+        type: 'line', // Changed from 'bar' to 'line'
+        data: {
+          labels: labels,
+          datasets: [{
+            label: 'Daily Sales (₱)',
+            data: data,
+            borderColor: '#4cafef',
+            backgroundColor: 'rgba(76, 175, 239, 0.2)', // Light blue fill
+            fill: true,
+            tension: 0.4, // Makes the line curved and smooth
+            pointBackgroundColor: '#fff',
+            pointRadius: 5
+          }]
+        },
+        options: {
+          maintainAspectRatio: false,
+          scales: {
+            y: { beginAtZero: true, grid: { color: '#2a2d31' }, ticks: { color: '#fff' } },
+            x: { ticks: { color: '#fff' } }
+          },
+          plugins: { legend: { display: false } }
+        }
+      });
+    }
+
+    function recordSale() {
+      const idx = document.getElementById('saleSelect').value;
+      const unit = document.getElementById('saleUnit').value;
+      const buyer = document.getElementById('buyerName').value;
+      const qty = parseInt(document.getElementById('saleQuantity').value);
+
+      if (idx === "" || !buyer || isNaN(qty) || qty <= 0) return alert('Input error');
+      if (products[idx].stock < qty) return alert('No stock');
+
+      products[idx].stock -= qty;
+      const price = (unit === 'Case') ? products[idx].priceCase : products[idx].pricePack;
+
+      sales.push({
+        buyer, product: `${products[idx].name} (${unit})`,
+        qty, total: qty * price,
+        date: new Date().toDateString(),
+        time: new Date().toLocaleTimeString()
+      });
+
+      saveData(); render();
+    }
+
+    function restockProduct() {
+      const idx = document.getElementById('restockSelect').value;
+      const qty = parseInt(document.getElementById('restockAmount').value);
+      if (idx !== "" && qty > 0) { products[idx].stock += qty; saveData(); render(); }
+    }
+
+    function deleteProduct(idx) {
+      if (confirm('Delete product?')) { products.splice(idx, 1); saveData(); render(); }
+    }
+
+    function render() {
+      const lowItems = products.filter(p => p.stock <= 5);
+      document.getElementById('lowStockAlert').style.display = lowItems.length ? 'block' : 'none';
+      document.getElementById('lowStockList').innerHTML = lowItems.map(p => `<div class="low-stock-badge">${p.name}: ${p.stock}</div>`).join('');
+
+      const invCont = document.getElementById('inventoryContainer');
+      invCont.innerHTML = '';
+      const groupedInv = products.reduce((acc, p, i) => {
+        if (!acc[p.category]) acc[p.category] = [];
+        acc[p.category].push({...p, originalIdx: i});
+        return acc;
+      }, {});
+
+      for (const cat in groupedInv) {
+        invCont.innerHTML += `<div class="group-header">${cat}</div>
+          <table>
+            <thead><tr><th>Item</th><th>Stock</th><th>Pack</th><th>Case</th><th>Del</th></tr></thead>
+            <tbody>${groupedInv[cat].map(p => `<tr>
+              <td>${p.name}</td>
+              <td class="${p.stock <= 5 ? 'warning' : ''}">${p.stock}</td>
+              <td>₱${p.pricePack.toFixed(2)}</td>
+              <td>₱${p.priceCase.toFixed(2)}</td>
+              <td><button class="danger-btn" onclick="deleteProduct(${p.originalIdx})">X</button></td>
+            </tr>`).join('')}</tbody>
+          </table>`;
+      }
+
+      const options = products.map((p, i) => `<option value="${i}">[${p.category}] ${p.name}</option>`).join('');
+      document.getElementById('restockSelect').innerHTML = document.getElementById('saleSelect').innerHTML = options;
+
+      const sCont = document.getElementById('salesContainer');
+      sCont.innerHTML = '';
+      const sGrouped = sales.reduce((acc, s) => {
+        if (!acc[s.date]) acc[s.date] = [];
+        acc[s.date].push(s);
+        return acc;
+      }, {});
+
+      Object.keys(sGrouped).sort((a,b)=>new Date(b)-new Date(a)).forEach(date => {
+        const total = sGrouped[date].reduce((n, s) => n + s.total, 0);
+        sCont.innerHTML += `<div class="date-section">
+          <div style="display:flex; justify-content:space-between; color:#4cafef;">
+            <strong>${date}</strong><strong>Total: ₱${total.toFixed(2)}</strong>
+          </div>
+          <table>
+            <thead><tr><th>Time</th><th>Buyer</th><th>Item</th><th>Qty</th><th>Total</th></tr></thead>
+            <tbody>${sGrouped[date].map(s => `<tr><td>${s.time}</td><td>${s.buyer}</td><td>${s.product}</td><td>${s.qty}</td><td>₱${s.total.toFixed(2)}</td></tr>`).join('')}</tbody>
+          </table>
+        </div>`;
+      });
+
+      updateSalesGraph();
+    }
+
+    function printReceipt() {
+      const today = new Date().toDateString();
+      const todaySales = sales.filter(s => s.date === today);
+      if (!todaySales.length) return alert('No sales today');
+      let total = 0;
+      let rows = todaySales.map(s => { total += s.total; return `<tr><td>${s.product}</td><td>${s.qty}</td><td>₱${s.total.toFixed(2)}</td></tr>`; }).join('');
+      const win = window.open('', '', 'width=400,height=600');
+      win.document.write(`<h2>Receipt ${today}</h2><table border="1" width="100%">${rows}</table><h3>Total: ₱${total.toFixed(2)}</h3>`);
+      win.print();
+    }
+
+    function exportCSV() {
+      let csv = 'Date,Time,Buyer,Product,Qty,Total\n';
+      sales.forEach(s => csv += `${s.date},${s.time},${s.buyer},"${s.product}",${s.qty},${s.total}\n`);
+      const blob = new Blob([csv], { type: 'text/csv' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob); a.download = 'sales_report.csv'; a.click();
+    }
+
+    render();
+  </script>
+</body>
+</html>
